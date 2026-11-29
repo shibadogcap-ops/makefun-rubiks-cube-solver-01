@@ -180,6 +180,7 @@ let e8Dist = new Uint8Array(0);
 let s4Dist = new Uint8Array(0);
 let cpS4Dist = new Uint8Array(0);
 let e8S4Dist = new Uint8Array(0);
+let tfDist = new Uint8Array(0);
 let SLICE_GOAL = 0;
 let maskRank = new Int32Array(0);
 let ready = false;
@@ -367,6 +368,7 @@ function init(): void {
   sliceDist = bfsLinear(N_SLICE, SLICE_GOAL, sliceMove, 18);
   stDist = bfsPair(N_TWIST, N_SLICE, 0, SLICE_GOAL, twistMove, sliceMove, 18);
   sfDist = bfsPair(N_FLIP, N_SLICE, 0, SLICE_GOAL, flipMove, sliceMove, 18);
+  tfDist = bfsPair(N_TWIST, N_FLIP, 0, 0, twistMove, flipMove, 18);
   cpDist = bfsLinear(N_CP, 0, cpMove, 10);
   e8Dist = bfsLinear(N_E8, 0, e8Move, 10);
   s4Dist = bfsLinear(N_SLICE4, 0, s4Move, 10);
@@ -387,10 +389,16 @@ let budget = 0;
 let stop = false;
 let best: number[] | null = null;
 let bestLen = 0;
+let goalLen = 0;
 let twist0 = 0, flip0 = 0, slice0 = 0;
 let initState: State;
 
-const dist1 = (twist: number, flip: number, slice: number) => Math.max(stDist[twist * N_SLICE + slice], sfDist[flip * N_SLICE + slice]);
+const dist1 = (twist: number, flip: number, slice: number) => {
+  const a = stDist[twist * N_SLICE + slice];
+  const b = sfDist[flip * N_SLICE + slice];
+  const c = tfDist[twist * N_FLIP + flip];
+  return a > b ? (a > c ? a : c) : (b > c ? b : c);
+};
 const dist2 = (cp: number, e8: number, s4: number) => Math.max(cpS4Dist[cp * N_SLICE4 + s4], e8S4Dist[e8 * N_SLICE4 + s4], cpDist[cp], e8Dist[e8], s4Dist[s4]);
 
 function phase2(depth: number, togo: number, cp: number, e8: number, s4: number, last: number): boolean {
@@ -410,7 +418,15 @@ function phase2(depth: number, togo: number, cp: number, e8: number, s4: number,
     const c = cpMove[cp * 10 + j];
     const e = e8Move[e8 * 10 + j];
     const s4n = s4Move[s4 * 10 + j];
-    const d = Math.max(cpS4Dist[c * N_SLICE4 + s4n], e8S4Dist[e * N_SLICE4 + s4n]);
+    let d = cpS4Dist[c * N_SLICE4 + s4n];
+    const d2 = e8S4Dist[e * N_SLICE4 + s4n];
+    if (d2 > d) d = d2;
+    const dc = cpDist[c];
+    if (dc > d) d = dc;
+    const de = e8Dist[e];
+    if (de > d) d = de;
+    const ds = s4Dist[s4n];
+    if (ds > d) d = ds;
     if (d > togo - 1) continue;
     const o = base + n++;
     ordMove[o] = m;
@@ -463,18 +479,18 @@ function startPhase2(d1: number): void {
     if (phase2(d1, d2, ci, ei, si, last)) {
       best = Array.from(path.subarray(0, d1 + d2));
       bestLen = d1 + d2;
+      if (bestLen <= goalLen) stop = true;
       return;
     }
     if (stop) return;
   }
 }
 
-function phase1(depth: number, togo: number, twist: number, flip: number, slice: number, last: number): void {
+function phase1(depth: number, togo: number, twist: number, flip: number, slice: number, last: number, need: number): void {
   if (++nodes > budget) {
     stop = true;
     return;
   }
-  const need = dist1(twist, flip, slice);
   if (need > togo) return;
   if (togo === 0) {
     if (need === 0) startPhase2(depth);
@@ -488,7 +504,12 @@ function phase1(depth: number, togo: number, twist: number, flip: number, slice:
     const t = twistMove[twist * 18 + m];
     const f = flipMove[flip * 18 + m];
     const s = sliceMove[slice * 18 + m];
-    const need2 = dist1(t, f, s);
+    const st = stDist[t * N_SLICE + s];
+    const sf = sfDist[f * N_SLICE + s];
+    let need2 = st > sf ? st : sf;
+    if (need2 > togo - 1) continue;
+    const tf = tfDist[t * N_FLIP + f];
+    if (tf > need2) need2 = tf;
     if (need2 > togo - 1) continue;
     const o = base + n++;
     ordMove[o] = m;
@@ -513,36 +534,30 @@ function phase1(depth: number, togo: number, twist: number, flip: number, slice:
     const o = base + k;
     const m = ordMove[o];
     path[depth] = m;
-    phase1(depth + 1, togo - 1, ordA[o], ordB[o], ordC[o], faceOf(m));
+    phase1(depth + 1, togo - 1, ordA[o], ordB[o], ordC[o], faceOf(m), ordD[o]);
     if (stop) return;
   }
 }
 
-function searchBounded(maxLength: number, nodeBudget: number): number[] | null {
+function searchBounded(maxLength: number, nodeBudget: number, goal: number): number[] | null {
   nodes = 0;
   budget = nodeBudget;
   stop = false;
   best = null;
   bestLen = maxLength + 1;
+  goalLen = goal;
   for (let d1 = 0; d1 < bestLen && !stop; d1++) {
-    phase1(0, d1, twist0, flip0, slice0, 6);
+    phase1(0, d1, twist0, flip0, slice0, 6, dist1(twist0, flip0, slice0));
   }
   return best;
 }
 
-function solveCube(s: State): number[] {
+function solveCube(s: State, maxLength: number, budget: number, goal: number): number[] | null {
   initState = s;
   twist0 = rankTwist(s.co);
   flip0 = rankFlip(s.eo);
   slice0 = maskRank[edgeSliceMask(s.ep)];
-  const budgets = [125000, 250000, 500000, 1000000, 2000000, 4000000, 8000000];
-  for (let d = 16; d <= 22; d++) {
-    const sol = searchBounded(d, budgets[d - 16]);
-    if (sol !== null) return sol;
-  }
-  const sol = searchBounded(22, 16000000);
-  if (sol === null) return [];
-  return sol;
+  return searchBounded(maxLength, budget, goal);
 }
 
 function moveName(m: number): string {
@@ -552,10 +567,67 @@ function moveName(m: number): string {
 init();
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-for (const id of readdirSync(I).sort()) {
+const ids = readdirSync(I).sort();
+const states: State[] = [];
+for (const id of ids) {
   const cube = parseFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8'));
   if (cube === null) throw new Error(id + '/cube.txt names no cube');
-  const moves = solveCube(cube);
-  mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), moves.map(moveName).join(' ') + '\n');
+  states.push(cube);
+}
+
+const POOL = 34000000;
+const CAP0 = 4000000;
+const sols: number[][] = new Array(ids.length);
+const p1nodes = new Array(ids.length).fill(0);
+let spent = 0;
+
+for (let i = 0; i < ids.length; i++) {
+  let b = Math.floor((POOL - spent) / (ids.length - i));
+  if (b > CAP0) b = CAP0;
+  let sol = solveCube(states[i], 20, b, 20);
+  let used = nodes;
+  if (sol === null) {
+    sol = solveCube(states[i], 20, 8000000, 20);
+    used += nodes;
+  }
+  if (sol === null) {
+    sol = solveCube(states[i], 22, 16000000, 22);
+    used += nodes;
+  }
+  if (sol === null) sol = [];
+  sols[i] = sol;
+  spent += used;
+  p1nodes[i] = used;
+}
+
+const dead = new Array(ids.length).fill(0);
+for (;;) {
+  const cand: number[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    if (sols[i].length >= 17 && sols[i].length !== dead[i]) cand.push(i);
+  }
+  if (cand.length === 0 || spent >= POOL) break;
+  cand.sort((a, b) => sols[b].length - sols[a].length || p1nodes[a] - p1nodes[b] || a - b);
+  let improved = false;
+  for (let k = 0; k < cand.length; k++) {
+    if (spent >= POOL) break;
+    const i = cand[k];
+    const L = sols[i].length;
+    const b = Math.floor((POOL - spent) / (cand.length - k));
+    if (b <= 0) break;
+    const sol = solveCube(states[i], L - 1, b, L - 1);
+    spent += nodes;
+    if (sol !== null && sol.length < L) {
+      sols[i] = sol;
+      improved = true;
+    } else {
+      dead[i] = L;
+    }
+  }
+  if (!improved) break;
+}
+
+for (let i = 0; i < ids.length; i++) {
+  mkdirSync(join(O, ids[i]), { recursive: true });
+  writeFileSync(join(O, ids[i], 'solution.txt'), sols[i].map(moveName).join(' ') + '\n');
 }
